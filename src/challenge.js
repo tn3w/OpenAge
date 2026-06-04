@@ -33,6 +33,7 @@ import {
 import {
     AGE_SAMPLE_FRAMES,
     AGE_SAMPLE_INTERVAL_MS,
+    AGE_FRAME_TIMEOUT_MS,
     ERROR_STEP_SECONDS,
     MOTION_CAPTURE_MS,
     MOTION_SAMPLE_MS,
@@ -160,6 +161,27 @@ function sleep(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function withTimeout(promise, ms) {
+    return new Promise((resolve) => {
+        let settled = false;
+        const finish = (value) => {
+            if (settled) return;
+            settled = true;
+            resolve(value);
+        };
+        const timer = setTimeout(() => finish(null), ms);
+        Promise.resolve(promise)
+            .then((value) => {
+                clearTimeout(timer);
+                finish(value);
+            })
+            .catch(() => {
+                clearTimeout(timer);
+                finish(null);
+            });
+    });
+}
+
 function isInline(widget) {
     return widget?.params?.layout === 'inline';
 }
@@ -228,7 +250,11 @@ async function runOnce(widget, modelBuffer, transport) {
     const decision = decide(ageSamples, widget.params.minAge ?? 18);
 
     if (decision.outcome !== 'pass') {
-        return { outcome: decision.outcome, estimatedAge: decision.estimatedAge };
+        return {
+            outcome: decision.outcome,
+            estimatedAge: decision.estimatedAge,
+            reason: decision.reason,
+        };
     }
 
     const verified = await transport.verify({
@@ -295,18 +321,16 @@ async function runLiveness(video, session, widget, ageSamples) {
 function sampleAge(ageSamples) {
     const frame = captureFrame();
     if (!frame) return;
-    estimateAge(frame)
-        .then((result) => {
-            if (result) ageSamples.push(result);
-        })
-        .catch(() => {});
+    withTimeout(estimateAge(frame), AGE_FRAME_TIMEOUT_MS).then((result) => {
+        if (result) ageSamples.push(result);
+    });
 }
 
 async function collectAgeSamples(ageSamples) {
     for (let i = 0; i < AGE_SAMPLE_FRAMES; i++) {
         const frame = captureFrame();
         if (frame) {
-            const result = await estimateAge(frame);
+            const result = await withTimeout(estimateAge(frame), AGE_FRAME_TIMEOUT_MS);
             if (result) ageSamples.push(result);
         }
         if (i < AGE_SAMPLE_FRAMES - 1) await sleep(AGE_SAMPLE_INTERVAL_MS);
@@ -330,6 +354,17 @@ function waitForPositioning(video, widget) {
     });
 }
 
+const RETRY_MESSAGES = {
+    liveness: 'Could not confirm the movements. Try again.',
+    insufficient: 'Could not read your face clearly. Allow image access and try again.',
+    unstable: 'The reading was unstable. Hold still in good light and try again.',
+    borderline: 'Could not confirm your age. Try again.',
+};
+
+function retryMessage(reason) {
+    return RETRY_MESSAGES[reason] || 'Could not confirm your age. Try again.';
+}
+
 function emitResult(widget, emitter, result) {
     const params = widget.params;
     const debugAge =
@@ -346,7 +381,7 @@ function emitResult(widget, emitter, result) {
     }
 
     if (result.outcome === 'retry') {
-        widget.showResult('retry', `Could not confirm your age. Try again${debugAge}`);
+        widget.showResult('retry', retryMessage(result.reason) + debugAge);
         return;
     }
 

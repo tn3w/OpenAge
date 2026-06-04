@@ -21,6 +21,7 @@ export const ERROR_STEP_SECONDS = 5;
 export const AGE_INPUT_SIZE = 320;
 export const AGE_SAMPLE_FRAMES = 9;
 export const AGE_SAMPLE_INTERVAL_MS = 220;
+export const AGE_FRAME_TIMEOUT_MS = 4000;
 export const BURST_FRAMES = AGE_SAMPLE_FRAMES;
 export const BURST_INTERVAL_MS = AGE_SAMPLE_INTERVAL_MS;
 export const POSITION_CHECK_MS = 100;
