@@ -1,6 +1,6 @@
 import { Widget, createModalWidget } from './widget.js';
 import { runChallenge } from './challenge.js';
-import { verifyToken, decodeToken } from './transport.js';
+import { verifyToken, decodeToken } from './net.js';
 import { VERSION } from './constants.js';
 
 export class EventEmitter {

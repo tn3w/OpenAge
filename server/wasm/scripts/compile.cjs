@@ -36,6 +36,7 @@ if (!manifestFile) {
 
 const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf-8'));
 const decryptKey = Buffer.from(manifest.keys.decrypt, 'hex');
+const signKey = Buffer.from(manifest.keys.sign, 'hex');
 
 function ensureQjsc() {
     if (fs.existsSync(QJSC)) return;
@@ -76,7 +77,7 @@ function compileToBytecode(jsFile) {
     return Buffer.from(bytes);
 }
 
-function encryptBytecode(bytecode, key) {
+function encryptBytecode(bytecode, key, macKey) {
     const MAGIC_BC = 0x564d4243;
     const nonce = crypto.randomBytes(12);
 
@@ -91,7 +92,10 @@ function encryptBytecode(bytecode, key) {
     header.writeUInt32LE(MAGIC_BC, 0);
     header.writeUInt32LE(bytecode.length, 4);
 
-    return Buffer.concat([header, nonce, ciphertext]);
+    const signed = Buffer.concat([header, nonce, ciphertext]);
+    const mac = crypto.createHmac('sha256', macKey).update(signed).digest();
+
+    return Buffer.concat([signed, mac]);
 }
 
 ensureQjsc();
@@ -100,7 +104,7 @@ console.log(`[compile] Compiling ${inputFile}...`);
 const bytecode = compileToBytecode(inputFile);
 console.log(`[compile] Bytecode: ${bytecode.length} bytes`);
 
-const encrypted = encryptBytecode(bytecode, decryptKey);
+const encrypted = encryptBytecode(bytecode, decryptKey, signKey);
 fs.mkdirSync(path.dirname(outputFile), { recursive: true });
 fs.writeFileSync(outputFile, encrypted);
 console.log(`[compile] Written ${outputFile}` + ` (${encrypted.length} bytes)`);

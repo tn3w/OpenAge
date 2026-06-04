@@ -63,7 +63,7 @@ function chacha20Encrypt(data, key, nonce) {
     return Buffer.concat([cipher.update(data), cipher.final()]);
 }
 
-function encryptModels(decryptKey, outDir) {
+function encryptModels(decryptKey, signKey, outDir) {
     fs.mkdirSync(outDir, { recursive: true });
     const manifest = {};
 
@@ -82,7 +82,11 @@ function encryptModels(decryptKey, outDir) {
         header.writeUInt32LE(plaintext.length, 0);
         header.writeUInt32LE(ciphertext.length, 4);
 
-        const blob = Buffer.concat([header, nonce, ciphertext]);
+        const mac = crypto
+            .createHmac('sha256', signKey)
+            .update(Buffer.concat([nonce, ciphertext]))
+            .digest();
+        const blob = Buffer.concat([header, nonce, ciphertext, mac]);
 
         const encName = info.filename.replace(/\./g, '_') + '.enc';
         const destPath = path.join(outDir, encName);

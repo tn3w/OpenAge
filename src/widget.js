@@ -125,6 +125,10 @@ export class Widget {
     startChallenge() {
         this.setState('loading');
 
+        if (this.isInlineLayout()) {
+            this.resetInlineShell();
+        }
+
         if (this.onChallenge) {
             this.onChallenge(this);
         }
@@ -380,7 +384,8 @@ export class Widget {
         const startBtn = root.querySelector('.oa-start-btn');
         if (startBtn) {
             startBtn.addEventListener('click', () => {
-                if (this.onStartClick) this.onStartClick();
+                if (this.state === 'loading') return;
+                this.startChallenge();
             });
         }
 

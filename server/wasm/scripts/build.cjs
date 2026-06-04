@@ -11,9 +11,12 @@ const DEFAULT_OUT = path.join(ROOT, 'web');
 const QJS_DIR = path.join(ROOT, 'vendor', 'quickjs');
 
 let outDir = DEFAULT_OUT;
+let buildIdArg = null;
 for (let i = 2; i < process.argv.length; i++) {
     if (process.argv[i] === '--out-dir' && process.argv[i + 1])
         outDir = path.resolve(process.argv[++i]);
+    else if (process.argv[i] === '--build-id' && process.argv[i + 1])
+        buildIdArg = process.argv[++i];
 }
 
 function randBytes(n) {
@@ -906,7 +909,7 @@ export function parseResponse(resp) {
 
 function genManifest() {
     return {
-        buildId: crypto.randomUUID(),
+        buildId: buildIdArg || crypto.randomUUID(),
         timestamp: new Date().toISOString(),
         keys: {
             decrypt: keyDecrypt.toString('hex'),
@@ -1052,16 +1055,17 @@ async function main() {
     }
 
     const manifest = genManifest();
-    fs.writeFileSync(path.join(BUILD, 'manifest.json'), JSON.stringify(manifest, null, 2));
+    const buildManifestPath = path.join(BUILD, 'manifest.json');
+    const outManifestPath = path.join(outDir, 'manifest.json');
+    fs.writeFileSync(buildManifestPath, JSON.stringify(manifest, null, 2));
     console.log('[build] Manifest written');
 
     console.log('[build] Downloading AI models...');
     await downloadModels();
 
-    const modelManifest = encryptModels(keyDecrypt, path.join(outDir, 'models'));
+    const modelManifest = encryptModels(keyDecrypt, keySign, path.join(outDir, 'models'));
     manifest.models = modelManifest;
-    fs.writeFileSync(path.join(BUILD, 'manifest.json'), JSON.stringify(manifest, null, 2));
-    console.log('[build] Models encrypted and embedded');
+    fs.writeFileSync(buildManifestPath, JSON.stringify(manifest, null, 2));
 
     const challengeJs = path.join(ROOT, 'challenge.js');
     if (fs.existsSync(challengeJs)) {
@@ -1075,6 +1079,9 @@ async function main() {
         );
         console.log('[build] Compiled challenge.vmbc');
     }
+
+    fs.writeFileSync(outManifestPath, JSON.stringify(manifest, null, 2));
+    console.log('[build] Manifest copied to output dir');
 
     console.log('[build] Done. Build ID:', manifest.buildId);
     console.log('[build] Output:', outDir);

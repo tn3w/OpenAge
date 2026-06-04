@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 
 describe('age-estimator module', () => {
     it('exports expected functions', async () => {
-        const mod = await import('../src/age-estimator.js');
+        const mod = await import('../src/detect.js');
 
         expect(typeof mod.initAgeEstimator).toBe('function');
         expect(typeof mod.estimateAge).toBe('function');
@@ -11,12 +11,12 @@ describe('age-estimator module', () => {
     });
 
     it('isInitialized returns false initially', async () => {
-        const { isInitialized } = await import('../src/age-estimator.js');
+        const { isInitialized } = await import('../src/detect.js');
         expect(isInitialized()).toBe(false);
     });
 
     it('estimateAge throws without init', async () => {
-        const { estimateAge } = await import('../src/age-estimator.js');
+        const { estimateAge } = await import('../src/detect.js');
         const canvas = document.createElement('canvas');
 
         await expect(estimateAge(canvas)).rejects.toThrow('not initialized');

@@ -18,14 +18,23 @@ export const FACEAPI_MODEL_CDN =
 
 export const MAX_RETRIES = 3;
 export const ERROR_STEP_SECONDS = 5;
-export const BURST_FRAMES = 5;
-export const BURST_INTERVAL_MS = 200;
+export const AGE_INPUT_SIZE = 320;
+export const AGE_SAMPLE_FRAMES = 9;
+export const AGE_SAMPLE_INTERVAL_MS = 220;
+export const BURST_FRAMES = AGE_SAMPLE_FRAMES;
+export const BURST_INTERVAL_MS = AGE_SAMPLE_INTERVAL_MS;
 export const POSITION_CHECK_MS = 100;
 export const MOTION_CAPTURE_MS = 3000;
 export const MOTION_SAMPLE_MS = 100;
 export const TOKEN_EXPIRY_S = 300;
 export const STABLE_FRAMES_REQUIRED = 10;
 export const MIN_BRIGHTNESS = 80;
+
+export const MIN_AGE_SAMPLES = 4;
+export const MIN_FACE_SCORE = 0.6;
+export const PASS_MARGIN = 2;
+export const BORDERLINE_BAND = 2;
+export const MAX_AGE_SPREAD = 6;
 
 export const TASK_TIMEOUT_MS = 8000;
 export const MIN_TASK_TIME_MS = 500;

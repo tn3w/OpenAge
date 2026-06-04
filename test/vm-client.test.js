@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-vi.mock('../src/vm-client.js', async () => {
+vi.mock('../src/net.js', async () => {
     const fakeModule = {
         _malloc: vi.fn(() => 100),
         _free: vi.fn(),
@@ -24,7 +24,7 @@ vi.mock('../src/vm-client.js', async () => {
     };
 });
 
-const vmClient = await import('../src/vm-client.js');
+const vmClient = await import('../src/net.js');
 
 describe('vm-client', () => {
     beforeEach(() => {

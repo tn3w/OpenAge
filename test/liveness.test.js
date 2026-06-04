@@ -9,7 +9,7 @@ import {
     progress,
     isSuspicious,
     pickTasks,
-} from '../src/liveness.js';
+} from '../src/detect.js';
 
 function makeTracking(overrides = {}) {
     return {

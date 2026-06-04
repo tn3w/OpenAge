@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-vi.mock('../src/vm-client.js', async () => ({
+vi.mock('../src/net.js', async () => ({
     decryptModel: vi.fn(async () => new ArrayBuffer(16)),
     ensureModels: vi.fn(async (_s, onProgress) => {
         onProgress?.(1);
@@ -9,8 +9,7 @@ vi.mock('../src/vm-client.js', async () => ({
     clearModelCache: vi.fn(),
 }));
 
-const { ensureModels, getMediaPipeModelBuffer, clearModelCache } =
-    await import('../src/vm-client.js');
+const { ensureModels, getMediaPipeModelBuffer, clearModelCache } = await import('../src/net.js');
 
 describe('model-store', () => {
     beforeEach(() => {

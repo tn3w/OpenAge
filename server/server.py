@@ -4,9 +4,12 @@ import hmac as hmac_mod
 import json
 import os
 import secrets
+import shutil
 import struct
 import subprocess
+import threading
 import time
+import uuid
 from pathlib import Path
 from threading import Lock
 
@@ -17,6 +20,7 @@ ROOT = Path(__file__).parent
 WASM_DIR = ROOT / "wasm"
 BUILD_DIR = WASM_DIR / "build"
 VM_DIR = WASM_DIR / "web"
+BUILDS_DIR = VM_DIR / "builds"
 DIST_DIR = ROOT.parent / "dist"
 TEMPLATES_DIR = ROOT / "templates"
 
@@ -25,6 +29,17 @@ MAX_ROUNDS = 3
 SESSION_TTL = 300
 RESPONSE_TOKEN_TTL = 300
 REQUIRED_LIVENESS_PASSES = 2
+
+# Global key rotation: a fresh WASM (new keys/exports) is built every
+# ROTATE_INTERVAL. The previous build stays valid for ROTATE_GRACE so
+# in-flight sessions can finish. An extracted build key is worthless once
+# its build is pruned, so extraction must beat ROTATE_INTERVAL + ROTATE_GRACE.
+ROTATE_INTERVAL = int(os.environ.get("OPENAGE_ROTATE_INTERVAL", "900"))
+ROTATE_GRACE = int(os.environ.get("OPENAGE_ROTATE_GRACE", "300"))
+
+MIN_PLAUSIBLE_AGE = 1.0
+MAX_PLAUSIBLE_AGE = 120.0
+MAX_INTEGRITY_VALUE = 0xFFFFFFFF
 
 LIVENESS_TASKS = [
     "turn-left",
@@ -47,16 +62,18 @@ server_secret = secrets.token_bytes(32)
 SITEKEY = os.environ.get("OPENAGE_SITEKEY", "ag_test_default")
 SECRET_KEY = os.environ.get("OPENAGE_SECRET", secrets.token_hex(32))
 
-build_manifest = None
+# build_id -> {manifest, out_dir, created_at, retire_at}
+builds = {}
+current_build_id = None
 build_lock = Lock()
 
 sessions = {}
 session_lock = Lock()
 
 
-def vm_assets_ready():
-    required = ["vm.js", "vm.wasm", "loader.js", "challenge.vmbc"]
-    return all((VM_DIR / name).is_file() for name in required)
+def build_assets_ready(out_dir):
+    required = ["vm.js", "vm.wasm", "loader.js", "challenge.vmbc", "manifest.json"]
+    return all((out_dir / name).is_file() for name in required)
 
 
 def chacha20_crypt(data, key, nonce):
@@ -287,39 +304,42 @@ def compute_verdict(results, sitekey=None):
     estimated_age = compute_trimmed_mean(estimated_ages)
     passes = sum(1 for result in results if result.get("liveness_ok"))
 
+    print(
+        "[verdict-debug] rounds=%d passes=%d ages=%s -> est=%s | per-round=%s"
+        % (
+            len(results),
+            passes,
+            estimated_ages,
+            estimated_age,
+            [
+                {
+                    "task": None,
+                    "liveness_ok": r.get("liveness_ok"),
+                    "vm_liveness": r.get("livenessOk"),
+                    "age": r.get("age"),
+                    "error": r.get("error"),
+                }
+                for r in results
+            ],
+        )
+    )
+
     if passes >= REQUIRED_LIVENESS_PASSES and estimated_age is not None:
         return {"token": create_response_token(estimated_age, sitekey)}
 
     return {}
 
 
-def load_build():
-    global build_manifest
-
-    manifest_path = BUILD_DIR / "manifest.json"
-    if not manifest_path.exists():
-        return False
-    if not vm_assets_ready():
-        return False
-
-    try:
-        manifest = json.loads(manifest_path.read_text())
-    except (OSError, json.JSONDecodeError, KeyError) as error:
-        print(f"Failed to load existing build: {error}")
-        return False
-
-    with build_lock:
-        build_manifest = manifest
-
-    print(f"Loaded existing build: {manifest['buildId']}")
-    return True
-
-
-def rebuild_wasm():
-    global build_manifest
-
+def run_build(build_id, out_dir):
     result = subprocess.run(
-        ["node", "scripts/build.cjs"],
+        [
+            "node",
+            "scripts/build.cjs",
+            "--out-dir",
+            str(out_dir),
+            "--build-id",
+            build_id,
+        ],
         cwd=str(WASM_DIR),
         capture_output=True,
         text=True,
@@ -329,29 +349,97 @@ def rebuild_wasm():
     if result.returncode != 0:
         if result.stdout.strip():
             print(result.stdout.strip())
-        if result.stderr.strip():
-            print(f"WASM build failed:\n{result.stderr.strip()}")
-        else:
-            print("WASM build failed with no stderr output")
-        return False
+        print(f"WASM build failed:\n{result.stderr.strip() or '(no stderr)'}")
+        return None
 
-    manifest_path = BUILD_DIR / "manifest.json"
-    if not manifest_path.exists():
-        print("No manifest.json after build")
-        return False
+    if not build_assets_ready(out_dir):
+        print("Build finished but assets are missing")
+        return None
 
-    manifest = json.loads(manifest_path.read_text())
+    try:
+        return json.loads((out_dir / "manifest.json").read_text())
+    except (OSError, json.JSONDecodeError) as error:
+        print(f"Failed to read build manifest: {error}")
+        return None
+
+
+def register_build(manifest, out_dir):
+    global current_build_id
+
+    build_id = manifest["buildId"]
+    now = time.time()
 
     with build_lock:
-        build_manifest = manifest
+        for entry in builds.values():
+            if entry["retire_at"] is None:
+                entry["retire_at"] = now + ROTATE_GRACE
 
-    print(f"WASM build complete: {manifest['buildId']}")
+        builds[build_id] = {
+            "manifest": manifest,
+            "out_dir": out_dir,
+            "created_at": now,
+            "retire_at": None,
+        }
+        current_build_id = build_id
+
+    print(f"Active build: {build_id} (keys rotated)")
+
+
+def prune_builds():
+    now = time.time()
+
+    with session_lock:
+        live = {session["build_id"] for session in sessions.values()}
+
+    with build_lock:
+        stale = [
+            build_id
+            for build_id, entry in builds.items()
+            if build_id != current_build_id
+            and entry["retire_at"] is not None
+            and now > entry["retire_at"]
+            and build_id not in live
+        ]
+        for build_id in stale:
+            out_dir = builds.pop(build_id)["out_dir"]
+            shutil.rmtree(out_dir, ignore_errors=True)
+            print(f"Pruned expired build: {build_id}")
+
+
+def rotate_build():
+    build_id = str(uuid.uuid4())
+    out_dir = BUILDS_DIR / build_id
+
+    manifest = run_build(build_id, out_dir)
+    if manifest is None:
+        shutil.rmtree(out_dir, ignore_errors=True)
+        return False
+
+    register_build(manifest, out_dir)
+    prune_builds()
     return True
+
+
+def rotation_worker():
+    while True:
+        time.sleep(ROTATE_INTERVAL)
+        try:
+            if not rotate_build():
+                print("Scheduled rotation failed; keeping current build")
+        except Exception as error:  # keep the loop alive on any failure
+            print(f"Rotation error: {error}")
+
+
+def get_build(build_id):
+    with build_lock:
+        entry = builds.get(build_id)
+        return entry["manifest"] if entry else None
 
 
 def current_build():
     with build_lock:
-        return build_manifest
+        entry = builds.get(current_build_id)
+        return entry["manifest"] if entry else None
 
 
 def require_build():
@@ -388,10 +476,11 @@ def verify_submission(session_id, session, body):
     if token.get("build_id") != session["build_id"]:
         abort(403)
 
-    build = current_build()
-    if build is None or build.get("buildId") != session["build_id"]:
+    # Verify with the build the session started under; the build may be
+    # retired but is kept valid through its grace window.
+    build = get_build(session["build_id"])
+    if build is None:
         abort(410)
-    assert build is not None
 
     response_bytes = b""
     try:
@@ -426,9 +515,36 @@ def verify_submission(session_id, session, body):
         if session["current_round"] != expected_round:
             abort(409)
 
+        # Replay guard: a VM-signed result is bound to a challenge nonce;
+        # the same nonce must never be accepted twice in a session.
+        if result["nonce"] in session["seen_nonces"]:
+            abort(409)
+        session["seen_nonces"].add(result["nonce"])
+
         if result.get("error"):
             session["current_round"] += 1
             return session_response(session_id, session)
+
+        integrity = result.get("integrity")
+        if not isinstance(integrity, (int, float)):
+            abort(403)
+        integrity = int(integrity)
+        if integrity < 0 or integrity > MAX_INTEGRITY_VALUE:
+            abort(403)
+        # The VM integrity word folds in the execution count and a wall-clock
+        # term, so it is non-zero and differs every round. A repeated value
+        # means a frozen/replayed VM, not a fresh execution.
+        if integrity == 0 or integrity in session["seen_integrity"]:
+            abort(403)
+        session["seen_integrity"].add(integrity)
+        result["integrity"] = integrity
+
+        age = result.get("age")
+        if age is not None:
+            if not isinstance(age, (int, float)):
+                abort(400)
+            if age < MIN_PLAUSIBLE_AGE or age > MAX_PLAUSIBLE_AGE:
+                result["age"] = None
 
         task = token.get("task", "")
         motion = result.get("motionHistory", [])
@@ -436,11 +552,6 @@ def verify_submission(session_id, session, body):
         vm_liveness = bool(result.get("livenessOk", False))
         result["liveness_ok"] = server_liveness and vm_liveness
 
-        integrity = result.get("integrity")
-        if not isinstance(integrity, (int, float)):
-            abort(403)
-
-        result["integrity"] = int(integrity)
         session["results"].append(result)
         session["current_round"] += 1
         return session_response(session_id, session)
@@ -472,9 +583,11 @@ def dist_files(filename):
     return send_safe_file(DIST_DIR, filename)
 
 
-@app.route("/vm/<path:filename>")
-def vm_files(filename):
-    return send_safe_file(VM_DIR, filename)
+@app.route("/vm/<build_id>/<path:filename>")
+def vm_files(build_id, filename):
+    if get_build(build_id) is None:
+        abort(404)
+    return send_safe_file(BUILDS_DIR / build_id, filename)
 
 
 @app.route("/api/session", methods=["POST"])
@@ -484,14 +597,18 @@ def create_session():
         abort(403)
 
     build = require_build()
+    build_id = build["buildId"]
+    base = f"/vm/{build_id}"
 
     session_id = create_session_id()
     session = {
-        "build_id": build["buildId"],
+        "build_id": build_id,
         "completed": False,
         "created_at": time.time(),
         "current_round": 0,
         "results": [],
+        "seen_nonces": set(),
+        "seen_integrity": set(),
         "sitekey": SITEKEY,
         "verdict": None,
     }
@@ -500,21 +617,21 @@ def create_session():
         sessions[session_id] = session
 
     models = {
-        model_id: {"url": f"/vm/models/{info['file']}"}
+        model_id: {"url": f"{base}/models/{info['file']}"}
         for model_id, info in build.get("models", {}).items()
     }
 
     return jsonify(
         {
-            "challengeVmbc": "/vm/challenge.vmbc",
+            "challengeVmbc": f"{base}/challenge.vmbc",
             "exports": build["exports"],
-            "loaderJs": "/vm/loader.js",
+            "loaderJs": f"{base}/loader.js",
             "models": models,
             "rounds": MAX_ROUNDS,
             "sessionId": session_id,
             "transport": "poll",
-            "wasmBin": "/vm/vm.wasm",
-            "wasmJs": "/vm/vm.js",
+            "wasmBin": f"{base}/vm.wasm",
+            "wasmJs": f"{base}/vm.js",
         }
     )
 
@@ -574,20 +691,27 @@ def security_headers(response):
 
 
 def main():
-    if not load_build():
-        print("Building WASM VM...")
-        if not rebuild_wasm():
-            print(
-                "Initial build failed. Ensure emscripten SDK is sourced: "
-                "source /path/to/emsdk/emsdk_env.sh"
-            )
-            raise SystemExit(1)
+    # Wipe any builds left from a previous run; their keys are untrusted.
+    shutil.rmtree(BUILDS_DIR, ignore_errors=True)
+    BUILDS_DIR.mkdir(parents=True, exist_ok=True)
+
+    print("Building initial WASM VM...")
+    if not rotate_build():
+        print(
+            "Initial build failed. Ensure emscripten SDK is sourced: "
+            "source /path/to/emsdk/emsdk_env.sh"
+        )
+        raise SystemExit(1)
+
+    rotator = threading.Thread(target=rotation_worker, daemon=True)
+    rotator.start()
 
     port = int(os.environ.get("PORT", "8000"))
     print(f"OpenAge server at http://localhost:{port}")
-    print(f"  Index page:  http://localhost:{port}/")
-    print(f"  Sitekey:     {SITEKEY}")
-    print(f"  Secret key:  {SECRET_KEY}")
+    print(f"  Index page:    http://localhost:{port}/")
+    print(f"  Sitekey:       {SITEKEY}")
+    print(f"  Secret key:    {SECRET_KEY}")
+    print(f"  Key rotation:  every {ROTATE_INTERVAL}s, {ROTATE_GRACE}s grace")
     app.run(host="0.0.0.0", port=port, debug=False, threaded=True)
 
 

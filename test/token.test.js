@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { createToken, verifyToken, decodeToken } from '../src/transport.js';
+import { createToken, verifyToken, decodeToken } from '../src/net.js';
 
 describe('token', () => {
     it('creates and verifies a token', async () => {

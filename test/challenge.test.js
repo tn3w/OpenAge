@@ -8,7 +8,8 @@ const mocks = vi.hoisted(() => ({
     destroyTracker: vi.fn(),
     startPositioning: vi.fn(),
     initAgeEstimator: vi.fn(),
-    estimateAgeBurst: vi.fn(),
+    estimateAge: vi.fn(),
+    decide: vi.fn(),
     createTransport: vi.fn(),
     initVM: vi.fn(),
     setFaceData: vi.fn(),
@@ -23,33 +24,28 @@ const mocks = vi.hoisted(() => ({
     clearModelCache: vi.fn(),
 }));
 
-vi.mock('../src/face-tracker.js', () => ({
+vi.mock('../src/detect.js', () => ({
     loadVision: mocks.loadVision,
     loadModel: mocks.loadModel,
     initTracker: mocks.initTracker,
     track: mocks.track,
     destroyTracker: mocks.destroyTracker,
-}));
-
-vi.mock('../src/positioning.js', () => ({
     startPositioning: mocks.startPositioning,
-}));
-
-vi.mock('../src/age-estimator.js', () => ({
     initAgeEstimator: mocks.initAgeEstimator,
-    estimateAgeBurst: mocks.estimateAgeBurst,
+    estimateAge: mocks.estimateAge,
+    decide: mocks.decide,
+    createSession: () => ({ tasks: [], failed: false }),
+    processFrame: vi.fn(),
+    isComplete: () => true,
+    isPassed: () => false,
+    currentInstruction: () => null,
+    currentTaskId: () => null,
+    progress: () => 0,
 }));
 
-vi.mock('../src/transport.js', async (importOriginal) => {
-    const actual = await importOriginal();
-
-    return {
-        ...actual,
-        createTransport: mocks.createTransport,
-    };
-});
-
-vi.mock('../src/vm-client.js', () => ({
+vi.mock('../src/net.js', async (importOriginal) => ({
+    ...(await importOriginal()),
+    createTransport: mocks.createTransport,
     initVM: mocks.initVM,
     setFaceData: mocks.setFaceData,
     setChallengeParams: mocks.setChallengeParams,
@@ -78,7 +74,8 @@ describe('challenge module', () => {
             cancel: vi.fn(),
         });
         mocks.initAgeEstimator.mockResolvedValue();
-        mocks.estimateAgeBurst.mockResolvedValue([]);
+        mocks.estimateAge.mockResolvedValue(null);
+        mocks.decide.mockReturnValue({ outcome: 'retry', estimatedAge: null });
         mocks.createTransport.mockReturnValue({
             verify: vi.fn().mockResolvedValue({ token: null }),
         });

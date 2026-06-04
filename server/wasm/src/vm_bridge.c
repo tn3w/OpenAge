@@ -33,6 +33,23 @@ static void wipe(volatile uint8_t *p, size_t n) {
 		p[i] = 0;
 }
 
+static int vm_random_bytes(uint8_t *out, int n) {
+	// clang-format off
+	int ok = EM_ASM_INT(
+		{
+			try {
+				var view = new Uint8Array(HEAPU8.buffer, $0, $1);
+				(self.crypto || self.msCrypto).getRandomValues(view);
+				return 1;
+			} catch (e) {
+				return 0;
+			}
+		},
+		out, n);
+	// clang-format on
+	return ok ? 0 : -1;
+}
+
 static JSRuntime *g_rt;
 static JSContext *g_ctx;
 static char g_last_error[256];
@@ -516,22 +533,35 @@ uint8_t *vm_decrypt_blob(const uint8_t *input, int input_len, int *out_len) {
 
 	*out_len = 0;
 
-	if (input_len < 20)
+	size_t header_len = 8u + NONCE_LEN;
+	if ((size_t)input_len < header_len + MAC_LEN)
 		return NULL;
 
 	uint32_t plain_len = read_u32_le(input);
 	uint32_t ct_len = read_u32_le(input + 4);
-	size_t header_len = 8u + NONCE_LEN;
 
 	if (plain_len != ct_len)
 		return NULL;
-	if ((size_t)ct_len > (size_t)input_len - header_len)
-		return NULL;
 	if (plain_len > (uint32_t)INT_MAX)
+		return NULL;
+	if ((size_t)ct_len > (size_t)input_len - header_len - MAC_LEN)
 		return NULL;
 
 	const uint8_t *nonce = input + 8;
 	const uint8_t *ct = input + 8 + NONCE_LEN;
+	const uint8_t *tag = ct + ct_len;
+
+	// Authenticate before decrypting: HMAC(sign_key, nonce || ciphertext).
+	// Without this the export is a decryption oracle for arbitrary input.
+	uint8_t expected[MAC_LEN];
+	uint8_t sk[32];
+	VM_DERIVE_KEY(VM_KEY_ID_SIGN, sk);
+	int mac_ok = hmac_sha256(expected, sk, 32, nonce, (size_t)NONCE_LEN + ct_len);
+	wipe((volatile uint8_t *)sk, 32);
+	if (mac_ok != 0)
+		return NULL;
+	if (ct_compare(expected, tag, MAC_LEN) != 0)
+		return NULL;
 
 	size_t output_len = (size_t)plain_len;
 	uint8_t *out = (uint8_t *)malloc(output_len == 0 ? 1 : output_len);
@@ -559,11 +589,8 @@ static uint8_t *encrypt_and_sign(const char *str, size_t str_len,
 
 	*out_len = 0;
 	uint8_t resp_nonce[NONCE_LEN];
-	double ts = EM_ASM_DOUBLE({ return Date.now(); });
-	uint64_t ts_u = (uint64_t)ts;
-	memcpy(resp_nonce, &ts_u, 8);
-	uint32_t ctr = antidbg_state();
-	memcpy(resp_nonce + 8, &ctr, 4);
+	if (vm_random_bytes(resp_nonce, NONCE_LEN) != 0)
+		return NULL;
 
 	uint8_t *resp_ct = NULL;
 	if (str_len > 0) {
@@ -634,7 +661,8 @@ uint8_t *vm_exec_bytecode(const uint8_t *bundle, int bundle_len, int *out_len) {
 		return NULL;
 	}
 
-	if (bundle_len < 20) {
+	size_t bundle_header = 8u + NONCE_LEN;
+	if ((size_t)bundle_len < bundle_header + MAC_LEN) {
 		set_last_error("bundle too short");
 		return NULL;
 	}
@@ -646,13 +674,31 @@ uint8_t *vm_exec_bytecode(const uint8_t *bundle, int bundle_len, int *out_len) {
 	}
 
 	uint32_t bc_len = read_u32_le(bundle + 4);
-	if ((size_t)bc_len > (size_t)bundle_len - (8u + NONCE_LEN)) {
+	if ((size_t)bc_len > (size_t)bundle_len - bundle_header - MAC_LEN) {
 		set_last_error("bundle length mismatch");
 		return NULL;
 	}
 
 	const uint8_t *nonce_in = bundle + 8;
 	const uint8_t *ct_in = bundle + 8 + NONCE_LEN;
+	const uint8_t *bundle_tag = ct_in + bc_len;
+
+	// Authenticate the whole bundle (header + nonce + ciphertext) before
+	// decrypting and executing it as bytecode.
+	uint8_t bundle_mac[MAC_LEN];
+	uint8_t bsk[32];
+	VM_DERIVE_KEY(VM_KEY_ID_SIGN, bsk);
+	int bundle_mac_ok =
+		hmac_sha256(bundle_mac, bsk, 32, bundle, bundle_header + bc_len);
+	wipe((volatile uint8_t *)bsk, 32);
+	if (bundle_mac_ok != 0) {
+		set_last_error("bundle mac error");
+		return NULL;
+	}
+	if (ct_compare(bundle_mac, bundle_tag, MAC_LEN) != 0) {
+		set_last_error("bundle authentication failed");
+		return NULL;
+	}
 
 	uint8_t *bc = (uint8_t *)malloc(bc_len == 0 ? 1 : (size_t)bc_len);
 	if (!bc) {

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { createTransport, decodeToken } from '../src/transport.js';
+import { createTransport, decodeToken } from '../src/net.js';
 
 describe('createTransport', () => {
     describe('serverless mode', () => {
