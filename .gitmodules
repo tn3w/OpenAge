@@ -1,0 +1,3 @@
+[submodule "server/wasm/vendor/quickjs"]
+	path = server/wasm/vendor/quickjs
+	url = https://github.com/bellard/quickjs.git
