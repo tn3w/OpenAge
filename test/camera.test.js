@@ -20,11 +20,11 @@ describe('camera', () => {
             play: vi.fn(),
         };
 
-        global.navigator = {
+        vi.stubGlobal('navigator', {
             mediaDevices: {
                 getUserMedia: vi.fn().mockResolvedValue(mockStream),
             },
-        };
+        });
     });
 
     it('isCameraActive returns false initially', () => {
